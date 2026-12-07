@@ -13,12 +13,20 @@
 # NTRIP_VERSION, NTRIP_TLS, NTRIP_PROXY, NTRIP_HOST_HEADER.
 # ntrip.reconnect_s: number (0,300], default 10.0.
 # ntrip.gga_interval_s: number (0,120], default 10.0; VRS GGA uplink period.
+# ntrip.correction_timeout_s: number (0,300], default 15.0. Corrections are
+# reported fresh in the status while the latest RTCM bytes written to the
+# receiver are younger than this.
 # frame_id: nonempty string without whitespace, default gnss_link; no TF is published.
 # status_rate_hz: number (0,20], default 1.0.
-# sentinel_timeout_s: number (0,120], default 30.0. ACTIVATE fails unless a valid
-# NavSatFix and a status sample with receiver data arrive before the deadline.
+# sentinel_timeout_s: number (0,120], default 30.0. ACTIVATE fails unless the
+# required samples arrive before the deadline.
+# require_fix: boolean, default false. By default ACTIVATE only requires a status
+# sample with a live serial link; a current position fix is not required, so an
+# attached receiver without sky view still activates. Set true to fail fast when
+# no valid NavSatFix arrives before the deadline (outdoor deployments).
 # require_velocity: boolean, default false. When true ACTIVATE also waits for a
 # finite ENU /gps/velocity sample. Enable this for the localization service.
+# require_velocity requires require_fix to stay true.
 # velocity_source: rmc (default), position_diff or auto. rmc uses the receiver's
 # RMC ground speed and true track. position_diff derives ENU velocity from two
 # RTK-fixed GGA positions 0.5-1.5 s apart (closest to 1.0 s) and publishes
@@ -27,9 +35,13 @@
 # otherwise. Position differencing needs GGA at >= 1 Hz; 2 Hz is recommended.
 # topics: optional absolute ROS topic overrides, all must be distinct:
 #   fix: /gps/fix
-#   rtk_status: /gps/rtk_status
+#   rtk_status: /gps/rtk_status   (canonical gnss/msg/GnssStatus)
 #   velocity: /gps/velocity
 # Restart the provider to change already declared topic endpoints.
+# legacy_status_topic: absolute ROS name, default /gps/rtk_status_json; empty
+# string disables it. The same status is also published there as a JSON
+# std_msgs/String for consumers not yet migrated to the typed message. It is
+# not a contract endpoint and may not equal any topics entry.
 # Position covariance and the default velocity are receiver-reported only: RMC
 # true-track ground speed and GST sigmas must already be enabled on the receiver
 # (for example init_commands: ["MODE ROVER", "GNGGA 1", "GNRMC 1", "GNGST 1"]).

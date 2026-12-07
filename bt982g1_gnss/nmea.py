@@ -97,18 +97,31 @@ def coordinate(value: str, hemisphere: str) -> Optional[float]:
     return -out if hemisphere in ("S", "W") else out
 
 
+def ellipsoid_height(msl_alt: Optional[float],
+                     geoid_separation: Optional[float]) -> Optional[float]:
+    """WGS 84 ellipsoid height from GGA MSL altitude and geoid separation."""
+    if msl_alt is None or geoid_separation is None:
+        return None
+    value = msl_alt + geoid_separation
+    return value if math.isfinite(value) else None
+
+
 def parse_gga(line: str) -> Optional[dict]:
     fields = sentence_fields(line)
     if fields is None or len(fields) < 10 or fields[0][-3:] != "GGA":
         return None
     utc_time = fields[1] or None
+    alt = _float(fields[9])
+    geoid = _float(fields[11]) if len(fields) > 11 else None
     return {
         "quality": _int(fields[6] or "0") or 0,
         "sats": _int(fields[7] or "0") or 0,
         "hdop": _float(fields[8]),
         "lat": coordinate(fields[2], fields[3]) if fields[2] else None,
         "lon": coordinate(fields[4], fields[5]) if fields[4] else None,
-        "alt": _float(fields[9]),
+        "alt": alt,
+        "geoid_sep": geoid,
+        "alt_ellipsoid": ellipsoid_height(alt, geoid),
         "diff_age": _float(fields[13]) if len(fields) > 13 else None,
         "utc_time": utc_time,
         "epoch_s": utc_seconds(utc_time),

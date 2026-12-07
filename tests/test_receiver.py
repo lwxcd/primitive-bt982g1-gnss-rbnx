@@ -36,6 +36,14 @@ def gga_sample(mono, lat, lon, quality=4, utc="023034.00"):
     return (mono, utc, lat, lon, quality)
 
 
+def no_fix_gga(utc="023036.00"):
+    body = f"GNGGA,{utc},,,,,0,00,99.9,,,,,,"
+    checksum = 0
+    for char in body:
+        checksum ^= ord(char)
+    return f"${body}*{checksum:02X}"
+
+
 def wait_until(predicate, timeout=3.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -194,6 +202,37 @@ def test_receiver_over_pty():
         before = snapshot["checksum_errors"]
         os.write(master, b"$GNGGA,023036.00,3112.38608,N,12127.29727,E,4,28,0.6*00\r\n")
         assert wait_until(lambda: receiver.snapshot()["checksum_errors"] > before)
+    finally:
+        receiver.stop()
+        receiver.join(timeout=2)
+        os.close(master)
+        os.close(slave)
+
+
+def test_receiver_publishes_no_fix_solutions():
+    master, slave = pty.openpty()
+    path = os.ttyname(slave)
+    fixes = []
+    receiver = Receiver(path, 115200, [], fixes.append, lambda message: None)
+    receiver.start()
+    try:
+        assert wait_until(lambda: receiver.snapshot()["serial_connected"])
+        os.write(master, (GGA_FIXED + "\r\n").encode())
+        assert wait_until(lambda: len(fixes) == 1)
+        assert math.isclose(receiver.snapshot()["alt_ellipsoid_m"], 4.345, abs_tol=1e-9)
+
+        os.write(master, (no_fix_gga() + "\r\n").encode())
+        assert wait_until(lambda: len(fixes) == 2)
+        info = fixes[-1]
+        assert info["quality"] == 0
+        assert info["lat"] is None and info["lon"] is None
+        assert info["alt_ellipsoid"] is None
+
+        snapshot = receiver.snapshot()
+        assert snapshot["valid"] is False
+        assert snapshot["fix_age_s"] is not None and snapshot["fix_age_s"] < 2.0
+        assert snapshot["valid_fix_age_s"] is not None
+        assert snapshot["fix_age_s"] < snapshot["valid_fix_age_s"]
     finally:
         receiver.stop()
         receiver.join(timeout=2)

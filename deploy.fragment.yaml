@@ -12,6 +12,8 @@ primitive:
       #   enabled: true
       #   env_file: "~/.config/rtk_imu/ntrip.env"
       frame_id: gnss_link
+      # JSON mirror for consumers not yet on the typed GnssStatus; empty disables.
+      # legacy_status_topic: /gps/rtk_status_json
       # Set true when feeding service-localization-outdoor-rbnx.
       require_velocity: true
       # auto: RTK-fixed GGA position differencing, RMC when no fixed baseline.

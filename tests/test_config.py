@@ -16,14 +16,18 @@ def test_defaults_match_outdoor_mapping_dependency():
     assert parsed["frame_id"] == "gnss_link"
     assert parsed["status_rate_hz"] == 1.0
     assert parsed["sentinel_timeout_s"] == 30.0
+    assert parsed["require_fix"] is False
     assert parsed["require_velocity"] is False
     assert parsed["velocity_source"] == "rmc"
+    assert parsed["legacy_status_topic"] == "/gps/rtk_status_json"
+    assert parsed["ntrip"]["correction_timeout_s"] == 15.0
 
 
 def test_explicit_port_and_topics():
     parsed = cfg.parse_config({
         "serial": {"port": "/dev/rtk", "baud": 460800},
         "topics": {"fix": "/rtk/fix"},
+        "require_fix": True,
         "require_velocity": True,
         "velocity_source": "auto",
     })
@@ -32,6 +36,17 @@ def test_explicit_port_and_topics():
                                 "velocity": "/gps/velocity"}
     assert parsed["require_velocity"] is True
     assert parsed["velocity_source"] == "auto"
+
+
+def test_no_fix_mode_allows_activation_without_a_fix():
+    parsed = cfg.parse_config({"require_fix": False})
+    assert parsed["require_fix"] is False
+    assert parsed["require_velocity"] is False
+
+
+def test_outdoor_deployments_can_require_a_fix():
+    parsed = cfg.parse_config({"require_fix": True})
+    assert parsed["require_fix"] is True
 
 
 @pytest.mark.parametrize("payload", [
@@ -47,14 +62,26 @@ def test_explicit_port_and_topics():
     {"serial": {"init_commands": "MODE ROVER"}},
     {"ntrip": {"enabled": "yes"}},
     {"ntrip": {"reconnect_s": 0}},
+    {"require_fix": "yes"},
+    {"require_fix": False, "require_velocity": True},
     {"require_velocity": "yes"},
     {"velocity_source": "doppler"},
     {"velocity_source": None},
+    {"legacy_status_topic": "relative"},
+    {"legacy_status_topic": "/gps/fix"},
+    {"legacy_status_topic": None},
+    {"ntrip": {"correction_timeout_s": 0}},
+    {"ntrip": {"correction_timeout_s": 301}},
     {"unknown": 1},
 ])
 def test_invalid_config_rejected(payload):
     with pytest.raises(ValueError):
         cfg.parse_config(payload)
+
+
+def test_legacy_status_topic_can_be_disabled():
+    parsed = cfg.parse_config({"legacy_status_topic": ""})
+    assert parsed["legacy_status_topic"] == ""
 
 
 def test_resolve_explicit_port_does_not_probe_hardware():

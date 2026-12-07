@@ -14,7 +14,7 @@ from robonix_api import Err, Ok, Primitive
 from .config import parse_config, resolve_port
 from .ntrip import NtripClient, NtripStatus, config_from_env, load_env
 from .receiver import Receiver
-from .status import build_status, position_covariance
+from .status import build_gnss_status, build_status, position_covariance
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +86,7 @@ def activate():
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import QoSProfile, ReliabilityPolicy
     from geometry_msgs.msg import TwistStamped
+    from gnss.msg import GnssStatus
     from sensor_msgs.msg import NavSatFix, NavSatStatus
     from std_msgs.msg import String
 
@@ -109,14 +110,28 @@ def activate():
             message.header.frame_id = frame_id
             message.status.service = NavSatStatus.SERVICE_GPS
             quality = info.get("quality")
-            message.status.status = (NavSatStatus.STATUS_GBAS_FIX
-                                     if quality in (2, 4, 5)
-                                     else NavSatStatus.STATUS_FIX)
-            message.latitude = float(info["lat"])
-            message.longitude = float(info["lon"])
-            message.altitude = float(info["alt"]) if info["alt"] is not None else 0.0
-            covariance = position_covariance(
-                receiver.sigma_for(info.get("utc_time")) if receiver is not None else None)
+            lat, lon = info.get("lat"), info.get("lon")
+            valid = (isinstance(lat, (int, float)) and isinstance(lon, (int, float))
+                     and math.isfinite(lat) and math.isfinite(lon)
+                     and quality is not None and quality > 0)
+            covariance = None
+            if valid:
+                message.status.status = (NavSatStatus.STATUS_GBAS_FIX
+                                         if quality in (2, 4, 5)
+                                         else NavSatStatus.STATUS_FIX)
+                message.latitude = float(lat)
+                message.longitude = float(lon)
+                # NavSatFix requires ellipsoid altitude; GGA reports MSL plus
+                # geoid separation. Missing geoid separation publishes NaN.
+                altitude = info.get("alt_ellipsoid")
+                message.altitude = float(altitude) if altitude is not None else math.nan
+                covariance = position_covariance(
+                    receiver.sigma_for(info.get("utc_time")) if receiver is not None else None)
+            else:
+                message.status.status = NavSatStatus.STATUS_NO_FIX
+                message.latitude = math.nan
+                message.longitude = math.nan
+                message.altitude = math.nan
             message.position_covariance_type = NavSatFix.COVARIANCE_TYPE_UNKNOWN
             if covariance is not None:
                 message.position_covariance[0] = covariance[0]
@@ -125,7 +140,7 @@ def activate():
                 message.position_covariance_type = NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN
             fix_publisher.publish(message)
             if receiver is not None:
-                receiver.record_fix_stamp(message.header.stamp)
+                receiver.record_fix_stamp(message.header.stamp, valid=valid)
         except Exception as exc:  # noqa: BLE001
             log.warning("fix publish failed: %s", exc)
 
@@ -168,25 +183,55 @@ def activate():
         publish_fix(info, header_stamp)
 
     def on_status_sample(message):
-        try:
-            status = json.loads(message.data)
-        except (ValueError, TypeError):
+        if message.link_state != GnssStatus.LINK_UP:
             return
-        if not isinstance(status, dict) or status.get("serial_connected") is not True:
-            return
-        age = status.get("measurement_age_s")
-        if isinstance(age, (int, float)) and not isinstance(age, bool) and math.isfinite(age):
+        # Without a required fix (indoor boot), a live serial link is enough:
+        # the receiver keeps reporting status but has no measurement to time.
+        if math.isfinite(message.measurement_age_s) or not config["require_fix"]:
             seen.add("status")
+
+    def publish_status():
+        snapshot = receiver.snapshot()
+        ntrip_snapshot = ntrip_status.snapshot()
+        fields = build_gnss_status(snapshot, ntrip_snapshot, frame_id)
+        message = GnssStatus()
+        message.header.stamp = node.get_clock().now().to_msg()
+        message.header.frame_id = frame_id
+        message.state = fields["state"]
+        message.receiver_quality = fields["receiver_quality"]
+        message.fix_age_s = fields["fix_age_s"]
+        message.measurement_age_s = fields["measurement_age_s"]
+        message.satellites = fields["satellites"]
+        message.hdop = fields["hdop"]
+        message.differential_age_s = fields["differential_age_s"]
+        message.utc_time = fields["utc_time"]
+        fix_stamp = fields["fix_stamp"]
+        if fix_stamp is not None:
+            message.fix_stamp.sec, message.fix_stamp.nanosec = fix_stamp
+            message.fix_stamp_valid = True
+        message.position_covariance_source = fields["position_covariance_source"]
+        message.link_state = fields["link_state"]
+        message.link_error = fields["link_error"]
+        message.correction_state = fields["correction_state"]
+        message.correction_age_s = fields["correction_age_s"]
+        message.corrections_fresh = fields["corrections_fresh"]
+        message.velocity_age_s = fields["velocity_age_s"]
+        status_publisher.publish(message)
+        if legacy_publisher is not None:
+            legacy = String()
+            legacy.data = json.dumps(build_status(snapshot, ntrip_snapshot, frame_id),
+                                     ensure_ascii=False, allow_nan=False,
+                                     separators=(",", ":"))
+            legacy_publisher.publish(legacy)
 
     def status_loop():
         interval = 1.0 / config["status_rate_hz"]
         next_time = time.monotonic()
         while not status_stop.is_set():
-            message = String()
-            message.data = json.dumps(build_status(receiver.snapshot(), ntrip_status.snapshot(),
-                                                   frame_id),
-                                      ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-            status_publisher.publish(message)
+            try:
+                publish_status()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("status publish failed: %s", exc)
             next_time += interval
             status_stop.wait(max(0.0, next_time - time.monotonic()))
 
@@ -197,11 +242,17 @@ def activate():
         executor.add_node(node)
         qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
         fix_publisher = node.create_publisher(NavSatFix, config["topics"]["fix"], qos)
-        status_publisher = node.create_publisher(String, config["topics"]["rtk_status"], qos)
+        status_publisher = node.create_publisher(
+            GnssStatus, config["topics"]["rtk_status"], qos)
         velocity_publisher = node.create_publisher(
             TwistStamped, config["topics"]["velocity"], qos)
+        legacy_publisher = None
+        if config["legacy_status_topic"]:
+            legacy_publisher = node.create_publisher(
+                String, config["legacy_status_topic"], qos)
         node.create_subscription(NavSatFix, config["topics"]["fix"], on_fix_sample, qos)
-        node.create_subscription(String, config["topics"]["rtk_status"], on_status_sample, qos)
+        node.create_subscription(GnssStatus, config["topics"]["rtk_status"],
+                                 on_status_sample, qos)
         node.create_subscription(TwistStamped, config["topics"]["velocity"],
                                  on_velocity_sample, qos)
 
@@ -218,7 +269,9 @@ def activate():
                 log.warning("NTRIP enabled but credentials are incomplete in %s; "
                             "running without corrections", env_file)
             else:
-                ntrip_status = NtripStatus(enabled=True)
+                ntrip_status = NtripStatus(
+                    enabled=True,
+                    correction_timeout_s=ntrip["correction_timeout_s"])
                 ntrip_client = NtripClient(ntrip_cfg, ntrip_status, status_stop,
                                            receiver.fresh_gga, receiver.write, log.info,
                                            ntrip["reconnect_s"], ntrip["gga_interval_s"])
@@ -230,7 +283,7 @@ def activate():
 
         # Only samples received after the serial link and status loop start count.
         seen.clear()
-        required = {"fix", "status"}
+        required = {"status"} if not config["require_fix"] else {"fix", "status"}
         if config["require_velocity"]:
             required.add("velocity")
         deadline = time.monotonic() + config["sentinel_timeout_s"]

@@ -118,6 +118,7 @@ class Receiver(threading.Thread):
         self.utc_time: Optional[str] = None
         self.last_fix_info: Optional[dict] = None
         self.fix_stamp: Optional[tuple[int, int]] = None
+        self.valid_fix_stamp: Optional[tuple[int, int]] = None
         self.velocity: Optional[dict] = None
         self.velocity_at: Optional[float] = None
         self.velocity_stamp: Optional[tuple[int, int]] = None
@@ -126,6 +127,7 @@ class Receiver(threading.Thread):
         self.lat: Optional[float] = None
         self.lon: Optional[float] = None
         self.alt: Optional[float] = None
+        self.alt_ellipsoid: Optional[float] = None
         self.quality: Optional[int] = None
         self.sats: Optional[int] = None
         self.hdop: Optional[float] = None
@@ -262,7 +264,8 @@ class Receiver(threading.Thread):
             self.utc_time = info["utc_time"]
             self.last_gga_sample_mono = now
             if info["lat"] is not None and info["lon"] is not None:
-                self.lat, self.lon, self.alt = info["lat"], info["lon"], info["alt"]
+                self.lat, self.lon = info["lat"], info["lon"]
+                self.alt, self.alt_ellipsoid = info["alt"], info["alt_ellipsoid"]
             if has_position:
                 self.last_fix_info = dict(info)
                 self.last_fix_mono = now
@@ -281,8 +284,10 @@ class Receiver(threading.Thread):
                         self.velocity_kind = "POSITION_DIFF"
         if velocity is not None and self.on_velocity is not None:
             self.on_velocity(velocity)
-        if has_position:
-            self.on_fix(info)
+        # One NavSatFix sample per receiver navigation solution, including
+        # no-fix solutions (quality 0 / empty coordinates) published as
+        # STATUS_NO_FIX with NaN fields by the bridge.
+        self.on_fix(info)
 
     def fresh_gga(self, max_age: float = GGA_UPLINK_MAX_AGE_S) -> Optional[bytes]:
         with self.lock:
@@ -293,18 +298,21 @@ class Receiver(threading.Thread):
                 return None
             return self.last_gga_line
 
-    def record_fix_stamp(self, stamp) -> None:
+    def record_fix_stamp(self, stamp, valid: bool = False) -> None:
         with self.lock:
             self.fix_stamp = (int(stamp.sec), int(stamp.nanosec))
+            if valid:
+                self.valid_fix_stamp = self.fix_stamp
 
     def record_velocity_stamp(self, stamp) -> None:
         with self.lock:
             self.velocity_stamp = (int(stamp.sec), int(stamp.nanosec))
 
     def latest_fix(self) -> tuple[Optional[dict], Optional[tuple[int, int]]]:
+        """Latest valid position sample and the stamp of its published fix."""
         with self.lock:
             info = dict(self.last_fix_info) if self.last_fix_info is not None else None
-            stamp = self.fix_stamp
+            stamp = self.valid_fix_stamp
         return info, stamp
 
     def sigma_for(self, utc_time: Optional[str],
@@ -336,16 +344,21 @@ class Receiver(threading.Thread):
     def snapshot(self) -> dict:
         now = time.monotonic()
         with self.lock:
-            fix_age = None if self.last_fix_mono is None else max(0.0, now - self.last_fix_mono)
+            valid_fix_age = (None if self.last_fix_mono is None
+                             else max(0.0, now - self.last_fix_mono))
             measurement_age = (None if self.last_measurement_mono is None
                                else max(0.0, now - self.last_measurement_mono))
             heading_age = None if self.heading_mono is None else max(0.0, now - self.heading_mono)
             heading = self.heading_deg if heading_age is not None and heading_age <= HEADING_FRESH_S else None
             gga_age = (None if self.last_gga_sample_mono is None
                        else max(0.0, now - self.last_gga_sample_mono))
+            # Contract semantics: fix_age_s is the age of the latest position
+            # sample (GGA solution), valid or not. valid_fix_age_s keeps the
+            # valid-solution age for diagnostics and the valid shortcut.
+            fix_age = gga_age
             valid = (self.serial is not None and self.lat is not None and self.lon is not None
                      and self.quality is not None and self.quality > 0
-                     and fix_age is not None and fix_age <= FIX_FRESH_S)
+                     and valid_fix_age is not None and valid_fix_age <= FIX_FRESH_S)
             velocity_age = (None if self.velocity_at is None
                             else max(0.0, now - self.velocity_at))
             velocity = self.velocity
@@ -377,10 +390,12 @@ class Receiver(threading.Thread):
                 "quality": self.quality,
                 "fix_age_s": fix_age,
                 "gga_age_s": gga_age,
+                "valid_fix_age_s": valid_fix_age,
                 "measurement_age_s": measurement_age,
                 "lat": self.lat,
                 "lon": self.lon,
                 "alt_m": self.alt,
+                "alt_ellipsoid_m": self.alt_ellipsoid,
                 "sats": self.sats,
                 "hdop": self.hdop,
                 "diff_age_s": self.diff_age,
@@ -388,6 +403,7 @@ class Receiver(threading.Thread):
                 "course_deg": self.course_deg,
                 "utc_time": self.utc_time,
                 "fix_stamp_s": _stamp_seconds(self.fix_stamp),
+                "fix_stamp": self.fix_stamp,
                 "velocity": velocity_status,
                 "sigma": sigma,
                 "heading_deg": heading,

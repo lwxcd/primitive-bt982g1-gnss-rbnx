@@ -11,6 +11,7 @@ TOPICS = {
     "rtk_status": "/gps/rtk_status",
     "velocity": "/gps/velocity",
 }
+LEGACY_STATUS_TOPIC = "/gps/rtk_status_json"
 NTRIP_DEFAULT_ENV = "~/.config/rtk_imu/ntrip.env"
 PL2303G_VID = 0x067B
 PL2303G_PID = 0x23A3
@@ -21,8 +22,8 @@ def parse_config(cfg):
     if not isinstance(cfg, dict):
         raise ValueError("Configuration must be an object")
     unknown = set(cfg) - {"serial", "ntrip", "frame_id", "status_rate_hz",
-                          "sentinel_timeout_s", "require_velocity", "velocity_source",
-                          "topics"}
+                          "sentinel_timeout_s", "require_fix", "require_velocity",
+                          "velocity_source", "topics", "legacy_status_topic"}
     if unknown:
         raise ValueError(f"Unknown config keys: {sorted(unknown)}")
     serial = _serial(cfg.get("serial", {}))
@@ -36,9 +37,14 @@ def parse_config(cfg):
     timeout = cfg.get("sentinel_timeout_s", 30.0)
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 120:
         raise ValueError("sentinel_timeout_s must be in (0,120] seconds")
+    require_fix = cfg.get("require_fix", False)
+    if not isinstance(require_fix, bool):
+        raise ValueError("require_fix must be boolean")
     require_velocity = cfg.get("require_velocity", False)
     if not isinstance(require_velocity, bool):
         raise ValueError("require_velocity must be boolean")
+    if require_velocity and not require_fix:
+        raise ValueError("require_velocity requires require_fix")
     velocity_source = cfg.get("velocity_source", "rmc")
     if velocity_source not in ("rmc", "position_diff", "auto"):
         raise ValueError("velocity_source must be rmc, position_diff or auto")
@@ -51,10 +57,16 @@ def parse_config(cfg):
         raise ValueError("Topics must be absolute ROS names without substitutions")
     if len(set(topics.values())) != len(topics):
         raise ValueError("Each stream must use a distinct topic")
+    legacy = cfg.get("legacy_status_topic", LEGACY_STATUS_TOPIC)
+    if not isinstance(legacy, str) or (legacy and re.fullmatch(TOPIC_PATTERN, legacy) is None):
+        raise ValueError("legacy_status_topic must be empty or an absolute ROS name")
+    if legacy and legacy in topics.values():
+        raise ValueError("legacy_status_topic must differ from the typed stream topics")
     return {"serial": serial, "ntrip": ntrip, "frame_id": frame,
             "status_rate_hz": float(rate), "sentinel_timeout_s": float(timeout),
-            "require_velocity": require_velocity, "velocity_source": velocity_source,
-            "topics": topics}
+            "require_fix": require_fix, "require_velocity": require_velocity,
+            "velocity_source": velocity_source, "topics": topics,
+            "legacy_status_topic": legacy}
 
 
 def _serial(cfg):
@@ -93,7 +105,8 @@ def _serial(cfg):
 def _ntrip(cfg):
     if not isinstance(cfg, dict):
         raise ValueError("ntrip must be an object")
-    unknown = set(cfg) - {"enabled", "env_file", "reconnect_s", "gga_interval_s"}
+    unknown = set(cfg) - {"enabled", "env_file", "reconnect_s", "gga_interval_s",
+                          "correction_timeout_s"}
     if unknown:
         raise ValueError(f"Unknown ntrip keys: {sorted(unknown)}")
     enabled = cfg.get("enabled", True)
@@ -109,8 +122,13 @@ def _ntrip(cfg):
     if type(gga_interval) not in (int, float) or not math.isfinite(gga_interval) \
             or not 0 < gga_interval <= 120:
         raise ValueError("ntrip.gga_interval_s must be in (0,120] seconds")
+    correction_timeout = cfg.get("correction_timeout_s", 15.0)
+    if type(correction_timeout) not in (int, float) or not math.isfinite(correction_timeout) \
+            or not 0 < correction_timeout <= 300:
+        raise ValueError("ntrip.correction_timeout_s must be in (0,300] seconds")
     return {"enabled": enabled, "env_file": env_file,
-            "reconnect_s": float(reconnect), "gga_interval_s": float(gga_interval)}
+            "reconnect_s": float(reconnect), "gga_interval_s": float(gga_interval),
+            "correction_timeout_s": float(correction_timeout)}
 
 
 def resolve_port(serial):

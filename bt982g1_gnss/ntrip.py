@@ -99,9 +99,9 @@ def parse_proxy(text: str) -> Optional[Proxy]:
 
 
 class NtripStatus:
-    """Thread-safe observable state for the status JSON and consumers."""
+    """Thread-safe observable state for the status payloads and consumers."""
 
-    def __init__(self, enabled: bool) -> None:
+    def __init__(self, enabled: bool, correction_timeout_s: float = 15.0) -> None:
         self.lock = threading.Lock()
         self.state = "down" if enabled else "disabled"
         self.connects = 0
@@ -109,6 +109,8 @@ class NtripStatus:
         self.rtcm_dropped = 0
         self.gga_uploaded = 0
         self.last_error = ""
+        self.correction_timeout_s = correction_timeout_s
+        self.last_rtcm_monotonic: Optional[float] = None
 
     def set_state(self, state: str, error: str = "") -> None:
         with self.lock:
@@ -125,6 +127,8 @@ class NtripStatus:
         with self.lock:
             if written:
                 self.rtcm_bytes += size
+                if size:
+                    self.last_rtcm_monotonic = time.monotonic()
             else:
                 self.rtcm_dropped += size
 
@@ -133,10 +137,16 @@ class NtripStatus:
             self.gga_uploaded += 1
 
     def snapshot(self) -> dict:
+        now = time.monotonic()
         with self.lock:
+            age = (None if self.last_rtcm_monotonic is None
+                   else max(0.0, now - self.last_rtcm_monotonic))
             return {"state": self.state, "connects": self.connects,
                     "rtcm_bytes": self.rtcm_bytes, "rtcm_dropped": self.rtcm_dropped,
-                    "gga_uploaded": self.gga_uploaded, "last_error": self.last_error}
+                    "gga_uploaded": self.gga_uploaded, "last_error": self.last_error,
+                    "rtcm_age_s": age,
+                    "corrections_fresh": bool(age is not None
+                                              and age < self.correction_timeout_s)}
 
 
 def _recv_exact(sock: socket.socket, size: int) -> bytes:

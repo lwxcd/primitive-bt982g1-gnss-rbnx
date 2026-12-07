@@ -26,6 +26,8 @@ def test_parse_gga_rtk_fixed():
     assert info["hdop"] == 0.6
     assert info["diff_age"] == 1.2
     assert info["alt"] == 12.345
+    assert info["geoid_sep"] == -8.0
+    assert math.isclose(info["alt_ellipsoid"], 4.345, abs_tol=1e-9)
     assert info["utc_time"] == "023034.00"
     assert info["epoch_s"] == 2 * 3600 + 30 * 60 + 34.0
     assert math.isclose(info["lat"], 31 + 12.38608 / 60, abs_tol=1e-9)
@@ -36,6 +38,15 @@ def test_parse_gga_empty_diff_age():
     info = nmea.parse_gga(GGA_SINGLE)
     assert info["quality"] == 1
     assert info["diff_age"] is None
+
+
+def test_parse_gga_without_geoid_separation_has_no_ellipsoid_height():
+    line = GGA_FIXED.replace(",M,-8.0,M,", ",M,,M,")
+    info = nmea.parse_gga(line)
+    assert info["alt"] == 12.345
+    assert info["geoid_sep"] is None
+    assert info["alt_ellipsoid"] is None
+    assert nmea.ellipsoid_height(None, -8.0) is None
 
 
 def test_parse_gga_rejects_other_sentence():
