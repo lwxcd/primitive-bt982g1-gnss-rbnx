@@ -140,7 +140,10 @@ def activate():
                 message.position_covariance_type = NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN
             fix_publisher.publish(message)
             if receiver is not None:
-                receiver.record_fix_stamp(message.header.stamp, valid=valid)
+                receiver.record_fix_stamp(
+                    message.header.stamp, valid=valid,
+                    epoch_ms=info.get("solution_epoch_ms"),
+                    utc_time=info.get("utc_time"))
         except Exception as exc:  # noqa: BLE001
             log.warning("fix publish failed: %s", exc)
 
@@ -216,6 +219,18 @@ def activate():
         message.correction_age_s = fields["correction_age_s"]
         message.corrections_fresh = fields["corrections_fresh"]
         message.velocity_age_s = fields["velocity_age_s"]
+        # Sample association added by gnss/msg/GnssStatus (outdoor-field-ready).
+        # Guarded so the package still runs against the earlier message.
+        if hasattr(message, "velocity_stamp"):
+            velocity_stamp = fields["velocity_stamp"]
+            if velocity_stamp is not None:
+                message.velocity_stamp.sec, message.velocity_stamp.nanosec = velocity_stamp
+            message.velocity_stamp_valid = fields["velocity_stamp_valid"]
+            message.velocity_matches_fix = fields["velocity_matches_fix"]
+            message.speed_accuracy_mps = fields["speed_accuracy_mps"]
+            if fields["solution_epoch_valid"]:
+                message.solution_epoch_ms = fields["solution_epoch_ms"]
+                message.solution_epoch_valid = True
         status_publisher.publish(message)
         if legacy_publisher is not None:
             legacy = String()

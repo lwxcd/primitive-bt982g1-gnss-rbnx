@@ -148,8 +148,13 @@ NTRIP_HOST_HEADER=
   `fix_age_s`/`measurement_age_s`、`satellites`/`hdop`/`differential_age_s`、
   `utc_time`、`fix_stamp`/`fix_stamp_valid`、`position_covariance_source`、
   `link_state`/`link_error`、`correction_state`/`correction_age_s`/
-  `corrections_fresh` 与 `velocity_age_s`。缺失值用 NaN、`*_UNKNOWN` 常量与
-  空串。同一状态以 JSON 发到 `legacy_status_topic`（默认
+  `corrections_fresh`、`velocity_age_s`，以及样本关联字段
+  `velocity_stamp`/`velocity_stamp_valid`/`velocity_matches_fix`、
+  `speed_accuracy_mps`、`solution_epoch_ms`/`solution_epoch_valid`。缺失值用
+  NaN、`*_UNKNOWN` 常量与空串。样本关联字段是 2026-12 `outdoor-field-ready`
+  消息修订新增的，消息存在时才赋值（`hasattr` 兼容早先 18 字段版本）；速度
+  精度无接收机来源恒为 NaN，历元毫秒由 GGA UTC 展开跨日回卷。同一状态以
+  JSON 发到 `legacy_status_topic`（默认
   `/gps/rtk_status_json`），字段为旧版超集（含 G70 兼容名与双天线航向诊断），
   尚未迁移的消费方可订阅该话题。`fix_stamp` 与最近一次 `fix`（含
   `STATUS_NO_FIX` 样本）的 header stamp 精确一致；JSON 的 `velocity.stamp_s`

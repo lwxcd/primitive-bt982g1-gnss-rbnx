@@ -25,6 +25,8 @@ POSITION_DIFF_MAX_BASELINE_S = 1.5
 POSITION_DIFF_TARGET_BASELINE_S = 1.0
 POSITION_DIFF_MAX_SPEED_MPS = 10.0
 POSITION_DIFF_HISTORY_S = 4.0
+EPOCH_DAY_MS = 86_400_000
+EPOCH_ROLLOVER_HALF_MS = EPOCH_DAY_MS // 2
 WGS84_A_M = 6378137.0
 WGS84_E2 = 6.6943799901413165e-3
 
@@ -81,6 +83,25 @@ def position_diff_velocity(samples, newest: tuple) -> Optional[dict]:
     }
 
 
+def epoch_ms_for(epoch_s: Optional[float], previous_ms: Optional[int],
+                 day_offset_ms: int) -> tuple[Optional[int], int]:
+    """Receiver UTC epoch as unwrapped milliseconds, plus the day offset.
+
+    GGA reports time of day. A value that jumps back by more than half a day
+    crossed midnight, so the offset moves forward one day; repeated receiver
+    measurements keep the same value and the origin is arbitrary per the
+    gnss/msg/GnssStatus contract.
+    """
+    if epoch_s is None or not math.isfinite(epoch_s):
+        return None, day_offset_ms
+    day_ms = int(round(epoch_s * 1000.0))
+    candidate = day_offset_ms + day_ms
+    if previous_ms is not None and candidate < previous_ms - EPOCH_ROLLOVER_HALF_MS:
+        day_offset_ms += EPOCH_DAY_MS
+        candidate = day_offset_ms + day_ms
+    return candidate, day_offset_ms
+
+
 def _stamp_seconds(stamp: Optional[tuple[int, int]]) -> Optional[float]:
     return None if stamp is None else stamp[0] + stamp[1] / 1e9
 
@@ -122,6 +143,10 @@ class Receiver(threading.Thread):
         self.velocity: Optional[dict] = None
         self.velocity_at: Optional[float] = None
         self.velocity_stamp: Optional[tuple[int, int]] = None
+        self.fix_epoch_ms: Optional[int] = None
+        self.fix_utc_time: Optional[str] = None
+        self.epoch_previous_ms: Optional[int] = None
+        self.epoch_day_offset_ms: int = 0
         self.sigma: Optional[dict] = None
         self.sigma_at: Optional[float] = None
         self.lat: Optional[float] = None
@@ -262,6 +287,12 @@ class Receiver(threading.Thread):
             self.hdop = info["hdop"]
             self.diff_age = info["diff_age"]
             self.utc_time = info["utc_time"]
+            epoch_ms, self.epoch_day_offset_ms = epoch_ms_for(
+                info.get("epoch_s"), self.epoch_previous_ms,
+                self.epoch_day_offset_ms)
+            if epoch_ms is not None:
+                self.epoch_previous_ms = epoch_ms
+            info["solution_epoch_ms"] = epoch_ms
             self.last_gga_sample_mono = now
             if info["lat"] is not None and info["lon"] is not None:
                 self.lat, self.lon = info["lat"], info["lon"]
@@ -298,9 +329,16 @@ class Receiver(threading.Thread):
                 return None
             return self.last_gga_line
 
-    def record_fix_stamp(self, stamp, valid: bool = False) -> None:
+    def record_fix_stamp(self, stamp, valid: bool = False,
+                         epoch_ms: Optional[int] = None,
+                         utc_time: Optional[str] = None) -> None:
         with self.lock:
             self.fix_stamp = (int(stamp.sec), int(stamp.nanosec))
+            self.fix_epoch_ms = (int(epoch_ms)
+                                 if isinstance(epoch_ms, int)
+                                 and not isinstance(epoch_ms, bool)
+                                 and epoch_ms >= 0 else None)
+            self.fix_utc_time = utc_time
             if valid:
                 self.valid_fix_stamp = self.fix_stamp
 
@@ -367,11 +405,14 @@ class Receiver(threading.Thread):
                 else "NMEA_RMC")
             velocity_status = {
                 "source": source,
+                "valid": bool(velocity is not None
+                              and velocity.get("valid") is True),
                 "fresh": bool(velocity is not None and velocity_age is not None
                               and velocity_age <= FIX_FRESH_S),
                 "age_s": velocity_age,
                 "utc_time": velocity["utc_time"] if velocity is not None else None,
                 "stamp_s": _stamp_seconds(self.velocity_stamp),
+                "stamp": self.velocity_stamp,
                 "reference_frame": "ENU",
                 "covariance_known": False,
             }
@@ -404,6 +445,8 @@ class Receiver(threading.Thread):
                 "utc_time": self.utc_time,
                 "fix_stamp_s": _stamp_seconds(self.fix_stamp),
                 "fix_stamp": self.fix_stamp,
+                "fix_utc_time": self.fix_utc_time,
+                "solution_epoch_ms": self.fix_epoch_ms,
                 "velocity": velocity_status,
                 "sigma": sigma,
                 "heading_deg": heading,

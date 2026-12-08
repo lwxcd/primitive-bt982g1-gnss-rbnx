@@ -86,6 +86,16 @@ def test_position_diff_velocity_picks_closest_baseline():
     assert abs(velocity["east_mps"] - 1.0) < 0.01
 
 
+def test_epoch_ms_unwraps_midnight():
+    epoch, offset = receiver_mod.epoch_ms_for(86399.5, None, 0)
+    assert epoch == 86399500 and offset == 0
+    epoch, offset = receiver_mod.epoch_ms_for(0.5, epoch, offset)
+    assert epoch == 86400500 and offset == 86400000
+    epoch, offset = receiver_mod.epoch_ms_for(1.5, epoch, offset)
+    assert epoch == 86401500 and offset == 86400000
+    assert receiver_mod.epoch_ms_for(None, epoch, offset) == (None, offset)
+
+
 def test_position_diff_mode_never_falls_back_to_rmc():
     master, slave = pty.openpty()
     path = os.ttyname(slave)
@@ -162,6 +172,7 @@ def test_receiver_over_pty():
         assert snapshot["quality"] == 4
         assert snapshot["sats"] == 28
         assert snapshot["utc_time"] == "023034.00"
+        assert fixes[-1]["solution_epoch_ms"] == 9034000
         assert snapshot["fix_age_s"] is not None and snapshot["fix_age_s"] < 2.0
         assert snapshot["gga_age_s"] is not None and snapshot["gga_age_s"] < 2.0
         assert snapshot["measurement_age_s"] is not None
@@ -187,11 +198,15 @@ def test_receiver_over_pty():
         assert abs(velocities[-1]["east_mps"] - speed * math.sin(math.radians(45.0))) < 1e-9
         assert abs(velocities[-1]["north_mps"] - speed * math.cos(math.radians(45.0))) < 1e-9
 
-        receiver.record_fix_stamp(SimpleNamespace(sec=100, nanosec=500000000))
+        receiver.record_fix_stamp(SimpleNamespace(sec=100, nanosec=500000000),
+                                  epoch_ms=9034000, utc_time="023034.00")
         receiver.record_velocity_stamp(SimpleNamespace(sec=100, nanosec=600000000))
         snapshot = receiver.snapshot()
         assert abs(snapshot["fix_stamp_s"] - 100.5) < 1e-9
+        assert snapshot["fix_utc_time"] == "023034.00"
+        assert snapshot["solution_epoch_ms"] == 9034000
         assert abs(snapshot["velocity"]["stamp_s"] - 100.6) < 1e-9
+        assert snapshot["velocity"]["stamp"] == (100, 600000000)
 
         os.write(master, (GST + "\r\n").encode())
         assert wait_until(lambda: receiver.sigma_for("023034.00") is not None)

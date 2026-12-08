@@ -87,6 +87,19 @@ def _split_stamp(value) -> tuple[int, int] | None:
     return sec, nanosec
 
 
+def _time_stamp(value) -> tuple[int, int] | None:
+    """Exact (sec, nanosec) when a stamp tuple is available, else split a
+    float stamp; None when neither is usable."""
+    if isinstance(value, (tuple, list)) and len(value) == 2:
+        sec, nanosec = value
+        if (isinstance(sec, int) and not isinstance(sec, bool)
+                and isinstance(nanosec, int) and not isinstance(nanosec, bool)
+                and sec >= 0 and 0 <= nanosec < 1_000_000_000):
+            return sec, nanosec
+        return None
+    return _split_stamp(value)
+
+
 def _fix_stamp(snapshot: dict) -> tuple[int, int] | None:
     """Exact (sec, nanosec) of the latest published fix, else split seconds."""
     stamp = snapshot.get("fix_stamp")
@@ -128,7 +141,7 @@ def build_gnss_status(snapshot: dict, ntrip: dict, frame_id: str) -> dict:
     """Field values for the canonical typed GnssStatus message.
 
     Floating-point fields use NaN, integer sentinels use their *_UNKNOWN
-    value, text fields are empty and both timestamps are exposed separately
+    value, text fields are empty and the sample stamps are exposed separately
     so the ROS bridge can fill std_msgs/Header and builtin_interfaces/Time.
     """
     quality = snapshot["quality"]
@@ -158,6 +171,21 @@ def build_gnss_status(snapshot: dict, ntrip: dict, frame_id: str) -> dict:
                          if position_covariance(sigma) is not None
                          else COVARIANCE_SOURCE_UNKNOWN)
     connected = snapshot["serial_connected"] is True
+    fix_stamp = _fix_stamp(snapshot)
+    velocity_stamp = _time_stamp(velocity.get("stamp"))
+    if velocity_stamp is None:
+        velocity_stamp = _split_stamp(velocity.get("stamp_s"))
+    velocity_stamp_valid = bool(velocity_stamp is not None
+                                and velocity.get("valid") is True
+                                and velocity.get("fresh") is True)
+    fix_utc = snapshot.get("fix_utc_time")
+    velocity_matches_fix = bool(velocity_stamp_valid and fix_utc is not None
+                                and velocity.get("utc_time") == fix_utc)
+    solution_epoch_ms = snapshot.get("solution_epoch_ms")
+    solution_epoch_valid = bool(fix_stamp is not None
+                                and isinstance(solution_epoch_ms, int)
+                                and not isinstance(solution_epoch_ms, bool)
+                                and solution_epoch_ms >= 0)
     return {
         "frame_id": frame_id,
         "state": STATE_VALUES[state],
@@ -168,7 +196,7 @@ def build_gnss_status(snapshot: dict, ntrip: dict, frame_id: str) -> dict:
         "hdop": _finite(snapshot.get("hdop")),
         "differential_age_s": _finite(snapshot.get("diff_age_s")),
         "utc_time": snapshot.get("utc_time") or "",
-        "fix_stamp": _fix_stamp(snapshot),
+        "fix_stamp": fix_stamp,
         "position_covariance_source": covariance_source,
         "link_state": LINK_UP if connected else LINK_DOWN,
         "link_error": "" if connected else (snapshot.get("serial_status") or ""),
@@ -176,6 +204,13 @@ def build_gnss_status(snapshot: dict, ntrip: dict, frame_id: str) -> dict:
         "correction_age_s": _finite(ntrip.get("rtcm_age_s")),
         "corrections_fresh": ntrip.get("corrections_fresh") is True,
         "velocity_age_s": _finite(velocity.get("age_s")),
+        "velocity_stamp": velocity_stamp,
+        "velocity_stamp_valid": velocity_stamp_valid,
+        "velocity_matches_fix": velocity_matches_fix,
+        "speed_accuracy_mps": _finite(snapshot.get("speed_accuracy_mps")),
+        "solution_epoch_ms": (solution_epoch_ms
+                              if solution_epoch_valid else None),
+        "solution_epoch_valid": solution_epoch_valid,
     }
 
 

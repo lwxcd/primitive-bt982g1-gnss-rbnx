@@ -69,6 +69,14 @@ keep_last(10)。`fix` 与 `velocity` 复用框架 `common_interfaces` 中的
 | `correction_age_s` | 最近一次实际写入接收机的 RTCM 字节距今秒数；从未写入为 NaN |
 | `corrections_fresh` | 上述年龄小于 `ntrip.correction_timeout_s`（默认 15 s）时为 true（与 G70 语义一致，仅按年龄判断） |
 | `velocity_age_s` | 最近有效速度样本的年龄；无样本为 NaN。速度样本本身在 velocity 契约 |
+| `velocity_stamp` / `velocity_stamp_valid` | 最近一次发布 `velocity` 的 header stamp（精确到纳秒，与 JSON 的 `velocity.stamp_s` 同源）；样本有效且年龄 ≤2 s 时为 true |
+| `velocity_matches_fix` | 速度样本的 UTC 与最近一次 `fix` 样本的 UTC 相同（同一接收机历元）时为 true |
+| `speed_accuracy_mps` | 接收机报告的水平速度精度；BT-982G1 的 RMC/VTG 不提供，恒为 NaN（契约允许） |
+| `solution_epoch_ms` / `solution_epoch_valid` | 最近一次 `fix` 样本的接收机测量时刻（GGA UTC 毫秒，跨日回卷已展开，原点任意）；与 `fix_stamp` 成对，未发布 fix 或 UTC 缺失时 false |
+
+上面最后四个字段（`velocity_stamp` 起）是 2026-12 `outdoor-field-ready`
+消息修订新增的样本关联字段；`atlas_bridge` 用 `hasattr` 保护赋值，因此本包
+对早先 18 字段版本的消息也能构建运行。
 
 ## 状态 JSON 镜像（legacy_status_topic）
 

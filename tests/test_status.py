@@ -25,12 +25,16 @@ SNAPSHOT = {
     "utc_time": "023034.00",
     "fix_stamp_s": 1731000000.55,
     "fix_stamp": (1731000000, 550000000),
+    "fix_utc_time": "023034.00",
+    "solution_epoch_ms": 9034000,
     "velocity": {
         "source": "NMEA_RMC",
+        "valid": True,
         "fresh": True,
         "age_s": 0.13,
         "utc_time": "023034.00",
         "stamp_s": 1731000000.57,
+        "stamp": (1731000000, 570000000),
         "reference_frame": "ENU",
         "covariance_known": False,
     },
@@ -163,13 +167,45 @@ def test_typed_status_maps_a_fixed_solution():
     assert fields["correction_age_s"] == 0.5
     assert fields["corrections_fresh"] is True
     assert fields["velocity_age_s"] == 0.13
+    assert fields["velocity_stamp"] == (1731000000, 570000000)
+    assert fields["velocity_stamp_valid"] is True
+    assert fields["velocity_matches_fix"] is True
+    assert math.isnan(fields["speed_accuracy_mps"])
+    assert fields["solution_epoch_ms"] == 9034000
+    assert fields["solution_epoch_valid"] is True
+
+
+def test_typed_status_velocity_not_matching_fix_epoch():
+    snapshot = {**SNAPSHOT,
+                "velocity": {**SNAPSHOT["velocity"], "utc_time": "023035.00"}}
+    fields = build_gnss_status(snapshot, NTRIP, "gnss_link")
+    assert fields["velocity_stamp_valid"] is True
+    assert fields["velocity_matches_fix"] is False
+
+
+def test_typed_status_velocity_stamp_needs_valid_fresh_sample():
+    for velocity in ({**SNAPSHOT["velocity"], "fresh": False},
+                     {**SNAPSHOT["velocity"], "valid": False},
+                     {**SNAPSHOT["velocity"], "stamp": None, "stamp_s": None}):
+        fields = build_gnss_status({**SNAPSHOT, "velocity": velocity},
+                                   NTRIP, "gnss_link")
+        assert fields["velocity_stamp_valid"] is False
+        assert fields["velocity_matches_fix"] is False
+
+
+def test_typed_status_solution_epoch_requires_fix_stamp():
+    snapshot = {**SNAPSHOT, "fix_stamp": None, "fix_stamp_s": None}
+    fields = build_gnss_status(snapshot, NTRIP, "gnss_link")
+    assert fields["solution_epoch_ms"] is None
+    assert fields["solution_epoch_valid"] is False
 
 
 def test_typed_status_no_data_uses_unknown_sentinels():
     snapshot = {**SNAPSHOT, "quality": None, "fix_age_s": None, "gga_age_s": None,
                 "measurement_age_s": None, "sats": None, "hdop": None,
                 "diff_age_s": None, "utc_time": None, "fix_stamp_s": None,
-                "fix_stamp": None, "sigma": None, "velocity": {}}
+                "fix_stamp": None, "fix_utc_time": None,
+                "solution_epoch_ms": None, "sigma": None, "velocity": {}}
     fields = build_gnss_status(snapshot, {"state": "disabled"}, "gnss_link")
     assert fields["state"] == 0  # STATE_NO_DATA
     assert fields["receiver_quality"] == QUALITY_UNKNOWN
@@ -185,6 +221,12 @@ def test_typed_status_no_data_uses_unknown_sentinels():
     assert math.isnan(fields["correction_age_s"])
     assert fields["corrections_fresh"] is False
     assert math.isnan(fields["velocity_age_s"])
+    assert fields["velocity_stamp"] is None
+    assert fields["velocity_stamp_valid"] is False
+    assert fields["velocity_matches_fix"] is False
+    assert math.isnan(fields["speed_accuracy_mps"])
+    assert fields["solution_epoch_ms"] is None
+    assert fields["solution_epoch_valid"] is False
 
 
 @pytest.mark.parametrize("quality,state", [
